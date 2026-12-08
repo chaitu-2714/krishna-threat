@@ -1,0 +1,19 @@
+# Compiled Java classes & generated outputs
+java_backend/out/
+java_backend/reports/
+java_backend/screenshots/
+*.class
+
+# Python bytecode, virtualenvs, and offline spool/keys
+python_agent/__pycache__/
+python_agent/spool.dat
+python_agent/spool.dat.key
+*.pyc
+.venv/
+venv/
+
+# Local IDE / OS files
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

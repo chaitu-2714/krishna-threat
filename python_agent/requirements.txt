@@ -1,0 +1,7 @@
+﻿# Python Endpoint Agent Dependencies
+# Install with: pip install -r requirements.txt
+
+psutil>=5.9.0          # Process and system monitoring
+pywin32>=306           # Windows API: GetForegroundWindow, GetWindowThreadProcessId
+uiautomation>=2.0.18   # Browser URL extraction via Windows UI Automation
+cryptography>=41      # Optional: encrypts the offline spool file

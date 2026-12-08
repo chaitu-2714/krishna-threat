@@ -1,0 +1,184 @@
+package com.insiderthreat;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.List;
+
+/**
+ * CaseReportExporter
+ * ─────────────────────────────────────────────────────────────
+ * Turns one incident into a printable case file.
+ *
+ *   • PDF — an A4 dossier an administrator can attach to a
+ *     disciplinary or legal process: subject, incident, score
+ *     breakdown, evidence timeline, explanation, recommended
+ *     containment, and a chain-of-custody note.
+ *   • CSV — the same signals and evidence as flat rows, for Excel.
+ *
+ * The PDF is produced by SimplePdf, so no extra library is needed.
+ * ─────────────────────────────────────────────────────────────
+ */
+public class CaseReportExporter {
+
+    private static final DateTimeFormatter TS  = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final DateTimeFormatter TAG = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss");
+
+    /** Writes the PDF dossier and returns the file. */
+    public static File exportPdf(File dir, RiskAssessment a, AppUser user, String userKey,
+                                 AdminNotifier.Notification note, List<HuntIndex.Entry> evidence,
+                                 String generatedBy) throws IOException {
+
+        if (dir != null && !dir.exists()) dir.mkdirs();
+
+        String stamp = LocalDateTime.now().format(TAG);
+        String who   = user != null ? user.getUsername() : (userKey == null ? "unknown" : userKey);
+        File file = new File(dir, "case_" + who + "_" + stamp + ".pdf");
+
+        SimplePdf pdf = new SimplePdf();
+
+        // ── Header ──────────────────────────────────────────────
+        pdf.heading("INCIDENT CASE REPORT");
+        pdf.kv("System",   "AI-Based Insider Threat Detection System");
+        pdf.kv("Report ID", "CR-" + stamp + "-" + who.toUpperCase());
+        pdf.kv("Generated", LocalDateTime.now().format(TS) + "  by  " + generatedBy);
+        pdf.spacer(6);
+
+        // ── Subject ─────────────────────────────────────────────
+        pdf.subheading("1.  SUBJECT");
+        pdf.kv("Account", user == null ? who : user.getUsername() + "  (" + user.getFullName() + ")");
+        pdf.kv("Role",    user == null ? "UNREGISTERED" : user.getRole().name());
+        pdf.kv("Endpoint", userKey == null ? "-" : userKey);
+        pdf.kv("Grants held", user == null || user.grantsCsv().isEmpty()
+                              ? "none" : user.grantsCsv());
+        pdf.spacer(4);
+
+        // ── Incident ────────────────────────────────────────────
+        pdf.subheading("2.  INCIDENT");
+        pdf.kv("Severity score", a.getRiskScore() + " / 100   (" + a.getSeverity().label() + ")");
+        pdf.kv("Required response", a.getSeverity().response());
+        pdf.kv("MITRE ATT&CK", a.getTechnique().isEmpty() ? "not mapped" : a.getTechnique());
+        pdf.kv("Headline", a.getPrimaryReason());
+        if (!a.getMaliciousUrl().isEmpty()) pdf.kv("Address", a.getMaliciousUrl());
+        if (!a.getFileName().isEmpty())     pdf.kv("File", a.getFileName());
+        if (a.isPolicyViolation()) pdf.kv("Access control", "PERMISSION BROKEN — see section 3");
+        pdf.spacer(4);
+
+        // ── Signals ─────────────────────────────────────────────
+        pdf.subheading("3.  SCORE BREAKDOWN (every signal that fired)");
+        for (RiskSignal s : a.getSignals()) {
+            boolean policy = s.name().startsWith("POLICY_");
+            pdf.row(s.name(), "+" + s.points(), s.detail(), policy);
+        }
+        pdf.spacer(4);
+
+        // ── Evidence timeline ───────────────────────────────────
+        pdf.subheading("4.  EVIDENCE TIMELINE (surrounding telemetry)");
+        if (evidence == null || evidence.isEmpty()) {
+            pdf.small("No surrounding telemetry was captured for this report.");
+        } else {
+            int n = 0;
+            for (HuntIndex.Entry e : evidence) {
+                if (n++ >= 14) break;
+                String what = e.file != null && !e.file.isEmpty() ? e.file
+                            : (e.url != null && !e.url.isEmpty() ? e.url : e.window);
+                pdf.row(e.time.length() >= 19 ? e.time.substring(11, 19) : e.time,
+                        e.band.isEmpty() ? "-" : e.band,
+                        e.type + " | " + e.userKey() + " | " + what, false);
+            }
+        }
+        pdf.spacer(4);
+
+        // ── Explanation ─────────────────────────────────────────
+        pdf.subheading("5.  EXPLANATION FOR THE ADMINISTRATOR");
+        if (note != null && note.narrative != null && !note.narrative.isEmpty()) {
+            for (String line : note.narrative.split("\n")) {
+                if (line.trim().isEmpty()) pdf.spacer(4);
+                else pdf.para(line);
+            }
+            pdf.small("Generated by: " + note.mode);
+        } else {
+            pdf.para("No narrative was attached to this incident.");
+        }
+        pdf.spacer(4);
+
+        // ── Recommendations ─────────────────────────────────────
+        pdf.subheading("6.  RECOMMENDED CONTAINMENT");
+        if (a.isPolicyViolation()) {
+            pdf.para("- The permission involved was not granted to this account. "
+                   + "Consider revoking the related grant from the Users dialog.");
+            pdf.para("- Interview the user before any disciplinary step; record the outcome.");
+        } else {
+            pdf.para("- Behaviour crossed a detection threshold but stayed inside the account's "
+                   + "grants. Review whether the threshold or the grant set needs tuning.");
+        }
+        if (a.getSeverity() == Severity.CRITICAL) {
+            pdf.para("- CRITICAL band: escalate to the security lead the same day.");
+        }
+        pdf.spacer(6);
+
+        // ── Custody ─────────────────────────────────────────────
+        pdf.subheading("7.  CHAIN OF CUSTODY");
+        pdf.small("This report was generated automatically from the telemetry stored in the "
+                + "insider_threat_db database. Rows referenced: threat_alerts, activity_logs, "
+                + "usb_events, admin_notifications. Hash the file and store it with the case "
+                + "number to prove it has not been altered after export.");
+
+        pdf.save(file);
+        return file;
+    }
+
+    /** Writes the flat CSV version and returns the file. */
+    public static File exportCsv(File dir, RiskAssessment a, AppUser user, String userKey,
+                                 List<HuntIndex.Entry> evidence) throws IOException {
+        if (dir != null && !dir.exists()) dir.mkdirs();
+
+        String stamp = LocalDateTime.now().format(TAG);
+        String who   = user != null ? user.getUsername() : (userKey == null ? "unknown" : userKey);
+        File file = new File(dir, "case_" + who + "_" + stamp + ".csv");
+
+        try (Writer w = new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8)) {
+            w.write("section,key,value\n");
+            row(w, "meta", "generated", LocalDateTime.now().format(TS));
+            row(w, "subject", "account", user == null ? who : user.getUsername());
+            row(w, "subject", "role", user == null ? "UNREGISTERED" : user.getRole().name());
+            row(w, "subject", "endpoint", userKey == null ? "" : userKey);
+            row(w, "subject", "grants", user == null ? "" : user.grantsCsv());
+            row(w, "incident", "score", String.valueOf(a.getRiskScore()));
+            row(w, "incident", "band", a.getSeverity().label());
+            row(w, "incident", "technique", a.getTechnique());
+            row(w, "incident", "headline", a.getPrimaryReason());
+            row(w, "incident", "url", a.getMaliciousUrl());
+            row(w, "incident", "file", a.getFileName());
+
+            for (RiskSignal s : a.getSignals()) {
+                row(w, "signal", s.name() + " (+" + s.points() + ")", s.detail());
+            }
+            if (evidence != null) {
+                for (HuntIndex.Entry e : evidence) {
+                    row(w, "evidence", e.time + " " + e.type,
+                        e.userKey() + " | " + (e.url.isEmpty() ? e.window : e.url));
+                }
+            }
+        }
+        return file;
+    }
+
+    private static void row(Writer w, String section, String key, String value) throws IOException {
+        w.write(csv(section) + "," + csv(key) + "," + csv(value) + "\n");
+    }
+
+    private static String csv(String s) {
+        if (s == null) return "";
+        String v = s.replace("\r", " ").replace("\n", " ");
+        if (v.contains(",") || v.contains("\"") || v.contains(";")) {
+            v = "\"" + v.replace("\"", "\"\"") + "\"";
+        }
+        return v;
+    }
+}
